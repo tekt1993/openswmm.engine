@@ -125,6 +125,8 @@ target_compile_definitions(test_engine_xsection PRIVATE
 add_gtest_unit(test_engine_street_xsect      test_street_xsect.cpp)
 # STREET cross-section programmatic builder API (set/get xsect + get_params).
 add_gtest_unit(test_engine_street_xsect_api  test_street_xsect_api.cpp)
+# Street inlets: US/SI capture consistency and missing-STREET input error.
+add_gtest_unit(test_engine_inlet_street      test_inlet_street.cpp)
 # Standalone cross-section geometry API + SWMM_XSectShape enum parity guard.
 add_gtest_unit(test_engine_xsect_api         test_xsect_api.cpp)
 # Portable cross-section kernels (plan §5.1): the public accessors route through
