@@ -345,15 +345,36 @@ void InletSolver::init(SimulationContext& ctx) {
         // Resolve street geometry from the street store (if link has a street xsect)
         int si = (usages.street_index.size() > static_cast<size_t>(i))
                  ? usages.street_index[i] : -1;
+        // The street index is not filled by the input handler. Resolve it from the
+        // conduit's STREET cross-section name, which the resolver keeps in pump_curve_name.
+        if (si < 0) {
+            const int li_s = usages.link_index[i];
+            if (li_s >= 0 && li_s < static_cast<int>(ctx.links.pump_curve_name.size())) {
+                const std::string& sn = ctx.links.pump_curve_name[static_cast<std::size_t>(li_s)];
+                for (int s2 = 0; s2 < ctx.streets.count(); ++s2) {
+                    if (ieq(ctx.streets.names[static_cast<std::size_t>(s2)], sn)) { si = s2; break; }
+                }
+            }
+        }
         if (si >= 0 && si < ctx.streets.count()) {
-            soa_.sx[i]                = ctx.streets.sx[si];
+            // [STREETS] cross slope is entered in percent; the solver uses a fraction.
+            soa_.sx[i]                = ctx.streets.sx[si] / 100.0;
             soa_.gutter_depression[i] = ctx.streets.gutter_depres[si];
             soa_.gutter_width[i]      = ctx.streets.gutter_width[si];
             soa_.road_roughness[i]    = ctx.streets.n_road[si];
             soa_.n_sides[i]           = ctx.streets.sides[si];
             soa_.t_crown[i]           = ctx.streets.t_crown[si];
+        } else if (soa_.inlet_type[i] == static_cast<int>(InletType::GRATE) ||
+                   soa_.inlet_type[i] == static_cast<int>(InletType::CURB) ||
+                   soa_.inlet_type[i] == static_cast<int>(InletType::COMBO)) {
+            // On-grade inlet with no street cross-section: refuse to run with invented values.
+            throw std::runtime_error(
+                "INLET_USAGE " + std::to_string(i) + ": on-grade inlet on conduit index " +
+                std::to_string(li) + " has no STREET cross-section. Add a [STREETS] row and link "
+                "the conduit with XSECTIONS STREET <name>.");
         } else {
-            // Non-street conduit defaults
+            // Drop inlets and other types that do not use a street section keep the
+            // non-street defaults, as before.
             soa_.sx[i]                = 0.01;
             soa_.gutter_depression[i] = 0.0;
             soa_.gutter_width[i]      = 0.0;
