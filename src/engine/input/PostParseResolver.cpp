@@ -1474,6 +1474,25 @@ void resolve_cross_references(SimulationContext& ctx) {
         }
     }
 
+    // Validation (added on fix/inlet-street-required): an on-grade inlet (GRATE, CURB,
+    // COMBO) must sit on a conduit that has a STREET cross-section. No street values are
+    // invented; the model stops with an input error that names the usage.
+    for (std::size_t u = 0; u < ctx.inlet_usages.link_index.size(); ++u) {
+        const int li_v = ctx.inlet_usages.link_index[u];
+        const int di_v = ctx.inlet_usages.design_index[u];
+        if (li_v < 0 || di_v < 0 || di_v >= ctx.inlets.count()) continue;
+        const std::string& t_v = ctx.inlets.inlet_type[static_cast<std::size_t>(di_v)];
+        const bool on_grade = ieq(t_v, "GRATE") || ieq(t_v, "CURB") || ieq(t_v, "COMBO");
+        const auto ul = static_cast<std::size_t>(li_v);
+        const bool has_street = ctx.links.xsect_shape[ul] == XsectShape::STREET_XSECT
+                                && !ctx.links.pump_curve_name[ul].empty();
+        if (on_grade && !has_street) {
+            ctx.errors.push_back("INLET_USAGE " + std::to_string(u) +
+                ": on-grade inlet on conduit " + std::to_string(li_v) +
+                " has no STREET cross-section. Add a [STREETS] row and link the conduit with XSECTIONS STREET <name>.");
+        }
+    }
+
     // Use global constants
     using constants::PI;
     using constants::GRAVITY;
