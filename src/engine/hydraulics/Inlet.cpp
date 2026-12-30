@@ -11,6 +11,7 @@
 #include "Inlet.hpp"
 #include "../core/SimulationContext.hpp"
 #include "../data/InfraData.hpp"
+#include "../core/UnitConversion.hpp"
 #include <cmath>
 #include <algorithm>
 #include <cstring>
@@ -267,6 +268,15 @@ void InletSolver::init(SimulationContext& ctx) {
 
     soa_.resize(n);
 
+    // The engine works internally in feet and cfs (US), like legacy SWMM. Inlet
+    // and street lengths, and inlet flow limits, are read in project units, so
+    // they are converted here (divide by the forward factor, as the resolver does).
+    // The HEC-22 constants below (Izzard 0.56, splash-over, side-flow length term)
+    // are US-customary and are only valid in feet.
+    const auto us_inl = static_cast<std::size_t>(ucf::getUnitSystem(static_cast<int>(ctx.options.flow_units)));
+    const double len_f = ucf::Ucf[ucf::LENGTH][us_inl];
+    const double qcf_f = ucf::Qcf[static_cast<std::size_t>(ctx.options.flow_units)];
+
     for (int i = 0; i < n; ++i) {
         int li = usages.link_index[i];
         int di = usages.design_index[i];
@@ -276,9 +286,9 @@ void InletSolver::init(SimulationContext& ctx) {
         soa_.bypass_node[i]   = ctx.links.node2[li];  // downstream node
         soa_.num_inlets[i]    = usages.num_inlets[i];
         soa_.clog_factor[i]   = usages.clog_factor[i];
-        soa_.flow_limit[i]    = usages.flow_limit[i];
-        soa_.local_depress[i] = usages.local_depress[i];
-        soa_.local_width[i]   = usages.local_width[i];
+        soa_.flow_limit[i]    = usages.flow_limit[i] / qcf_f;
+        soa_.local_depress[i] = usages.local_depress[i] / len_f;
+        soa_.local_width[i]   = usages.local_width[i] / len_f;
 
         // Resolve inlet design parameters
         if (di >= 0 && di < ctx.inlets.count()) {
@@ -292,8 +302,8 @@ void InletSolver::init(SimulationContext& ctx) {
             else if (type_str == "DROP_CURB")   soa_.inlet_type[i] = static_cast<int>(InletType::DROP_CURB);
             else if (type_str == "CUSTOM")      soa_.inlet_type[i] = static_cast<int>(InletType::CUSTOM);
 
-            soa_.grate_length[i] = ctx.inlets.length[di];
-            soa_.grate_width[i]  = ctx.inlets.width[di];
+            soa_.grate_length[i] = ctx.inlets.length[di] / len_f;
+            soa_.grate_width[i]  = ctx.inlets.width[di] / len_f;
 
             // Parse grate type string
             const auto& gt_str = ctx.inlets.grate_type[di];
@@ -328,15 +338,15 @@ void InletSolver::init(SimulationContext& ctx) {
             // store curb dimensions.
             if (soa_.inlet_type[i] == static_cast<int>(InletType::CURB) ||
                 soa_.inlet_type[i] == static_cast<int>(InletType::DROP_CURB)) {
-                soa_.curb_length[i] = ctx.inlets.length[di];
-                soa_.curb_height[i] = ctx.inlets.width[di];
+                soa_.curb_length[i] = ctx.inlets.length[di] / len_f;
+                soa_.curb_height[i] = ctx.inlets.width[di] / len_f;
                 soa_.grate_length[i] = 0.0;
                 soa_.grate_width[i] = 0.0;
             }
 
             if (soa_.inlet_type[i] == static_cast<int>(InletType::SLOTTED)) {
-                soa_.slotted_length[i] = ctx.inlets.length[di];
-                soa_.slotted_width[i]  = ctx.inlets.width[di];
+                soa_.slotted_length[i] = ctx.inlets.length[di] / len_f;
+                soa_.slotted_width[i]  = ctx.inlets.width[di] / len_f;
                 soa_.grate_length[i] = 0.0;
                 soa_.grate_width[i] = 0.0;
             }
@@ -359,11 +369,11 @@ void InletSolver::init(SimulationContext& ctx) {
         if (si >= 0 && si < ctx.streets.count()) {
             // [STREETS] cross slope is entered in percent; the solver uses a fraction.
             soa_.sx[i]                = ctx.streets.sx[si] / 100.0;
-            soa_.gutter_depression[i] = ctx.streets.gutter_depres[si];
-            soa_.gutter_width[i]      = ctx.streets.gutter_width[si];
+            soa_.gutter_depression[i] = ctx.streets.gutter_depres[si] / len_f;
+            soa_.gutter_width[i]      = ctx.streets.gutter_width[si] / len_f;
             soa_.road_roughness[i]    = ctx.streets.n_road[si];
             soa_.n_sides[i]           = ctx.streets.sides[si];
-            soa_.t_crown[i]           = ctx.streets.t_crown[si];
+            soa_.t_crown[i]           = ctx.streets.t_crown[si] / len_f;
         } else if (soa_.inlet_type[i] == static_cast<int>(InletType::GRATE) ||
                    soa_.inlet_type[i] == static_cast<int>(InletType::CURB) ||
                    soa_.inlet_type[i] == static_cast<int>(InletType::COMBO)) {
@@ -395,6 +405,20 @@ void InletSolver::init(SimulationContext& ctx) {
 // ============================================================================
 // computeAll() — batch compute inlet capture for all inlets
 // ============================================================================
+
+// HEC-22 Eq 4-20a: ratio of gutter flow over the grate width to flow in the
+// depressed gutter, applied to the gutter flow ratio Eo for a composite gutter.
+// Mirrors getGutterAreaRatio() in the legacy engine (inlet.c).
+static double gutterAreaRatio(double Wg, double T, double A, double Sx,
+                              double Sw, double a, double W) {
+    if (Wg >= W) return 1.0;
+    if (T <= Wg) return 1.0;
+    if (T <= W) return Wg / T;
+    double As = 0.5 * (T - W) * (T - W) * Sx;      // flow area beyond gutter width
+    double Ag = Wg * (T * Sx + a - Wg * Sw / 2.0);  // flow area over grate width
+    double den = A - As;
+    return (den > 0.0) ? Ag / den : 1.0;
+}
 
 void InletSolver::computeAll(SimulationContext& ctx, double dt) {
     int ni = soa_.count;
@@ -508,6 +532,7 @@ void InletSolver::computeAll(SimulationContext& ctx, double dt) {
                     else {
                         double Sr = Sw_i / Sx_i;
                         Eo = computeEo(Sr, T_spread - W_i, W_i);
+                        Eo *= gutterAreaRatio(Wg, T_spread, A_flow, Sx_i, Sw_i, a_i, W_i);
                     }
                 }
 
@@ -587,6 +612,7 @@ void InletSolver::computeAll(SimulationContext& ctx, double dt) {
                         else {
                             double Sr = Sw_i / Sx_i;
                             Eo = computeEo(Sr, T2 - W_i, W_i);
+                            Eo *= gutterAreaRatio(Wg, T2, A2, Sx_i, Sw_i, a_i, W_i);
                         }
                     }
 
